@@ -21,26 +21,65 @@ app.use(async (req, res, next) => {
   try {
     if (!dbPool) {
       if (!dbInitializingPromise) {
-        dbInitializingPromise = initializeDatabase();
+        dbInitializingPromise = initializeDatabase().catch(err => {
+          dbInitializingPromise = null; // Reset promise so next request can retry
+          throw err;
+        });
       }
       await dbInitializingPromise;
     }
     next();
   } catch (err) {
-    res.status(500).json({ error: 'Database connection/init failed', details: err.message });
+    console.error('Database middleware init error:', err.message);
+    res.status(500).json({ 
+      error: 'Database connection/init failed', 
+      details: err.message,
+      code: err.code,
+      host: process.env.DB_HOST ? 'Present' : 'Not Configured'
+    });
   }
 });
 
 // Function to initialize MySQL Database and Seed initial data
 async function initializeDatabase() {
-  const dbName = process.env.DB_NAME || 'mlh';
-  const connectionConfig = {
-    host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '3306'),
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined
-  };
+  let host = process.env.DB_HOST || 'localhost';
+  let port = parseInt(process.env.DB_PORT || '3306');
+  let user = process.env.DB_USER || 'root';
+  let password = process.env.DB_PASSWORD || '';
+  let dbName = process.env.DB_NAME || 'mlh';
+  let ssl = process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
+
+  // Detect connection string in DB_HOST or other database URL variables
+  const dbUri = [process.env.DB_HOST, process.env.DATABASE_URL, process.env.DB_URL].find(
+    url => url && (url.startsWith('mysql://') || url.startsWith('mysqls://'))
+  );
+
+  if (dbUri) {
+    try {
+      const parsedUrl = new URL(dbUri);
+      host = parsedUrl.hostname;
+      if (parsedUrl.port) {
+        port = parseInt(parsedUrl.port);
+      }
+      if (parsedUrl.username) {
+        user = decodeURIComponent(parsedUrl.username);
+      }
+      if (parsedUrl.password) {
+        password = decodeURIComponent(parsedUrl.password);
+      }
+      if (parsedUrl.pathname && parsedUrl.pathname !== '/') {
+        dbName = parsedUrl.pathname.slice(1);
+      }
+      const sslMode = parsedUrl.searchParams.get('ssl-mode') || parsedUrl.searchParams.get('sslmode');
+      if (sslMode || dbUri.startsWith('mysqls://') || host.includes('aivencloud.com')) {
+        ssl = { rejectUnauthorized: false };
+      }
+    } catch (error) {
+      console.error('Failed to parse database URI from environment:', error.message);
+    }
+  }
+
+  const connectionConfig = { host, port, user, password, ssl };
 
   const isLocal = connectionConfig.host === 'localhost' || connectionConfig.host === '127.0.0.1';
 
